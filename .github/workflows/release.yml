@@ -1,0 +1,64 @@
+name: Build & Release PHP Package
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Test, Archive & Create GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl, json
+          tools: composer
+
+      - name: Validate, lint & test
+        run: |
+          composer validate --strict
+          composer run lint
+          composer run test
+
+      - name: Build distributable release archives
+        id: pack
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+            if [[ -z "$TAG" ]]; then TAG="v1.0.0"; fi
+          fi
+          mkdir -p release-assets
+          git archive --format=zip --prefix="dynamic-api-php-${TAG}/" -o "release-assets/dynamic-api-php-${TAG}.zip" HEAD
+          git archive --format=tar.gz --prefix="dynamic-api-php-${TAG}/" -o "release-assets/dynamic-api-php-${TAG}.tar.gz" HEAD
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.pack.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Dynamic API PHP SDK ${TAG}" \
+              --generate-notes
+          fi
